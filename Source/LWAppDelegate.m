@@ -307,8 +307,14 @@ run_shutdown(const char *how)
 
 - (void) showPanel
 {
+	/*
+	 * The whole main screen, not its usable area: the login window
+	 * covers everything, and the usable area can still be the last
+	 * session's (short of the Dock's strip), which put the panel off
+	 * centre after a logout.
+	 */
 	NSScreen *main = [NSScreen mainScreen];
-	NSRect sf = main ? [main visibleFrame] : NSMakeRect(0, 0, 1920, 1080);
+	NSRect sf = main ? [main frame] : NSMakeRect(0, 0, 1920, 1080);
 	NSRect wf = [window frame];
 	wf.origin.x = sf.origin.x + floor((sf.size.width  - wf.size.width)  / 2);
 	wf.origin.y = sf.origin.y + floor((sf.size.height - wf.size.height) / 2);
