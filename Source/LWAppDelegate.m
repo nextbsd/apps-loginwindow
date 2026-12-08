@@ -12,6 +12,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pwd.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +33,8 @@
 #define LW_SESSION_BACKEND	@"libgnustep-nextbsd"
 /* NextBSD's automatic-login rule (nextbsd-userland#608). */
 #define LW_AUTOLOGIN_USER	"/usr/libexec/nextbsd/autologin-user"
+/* The short name of whoever logged in last, one line; see prefilled_user(). */
+#define LW_LAST_USER		"/var/db/loginwindow.lastuser"
 
 /*
  * The session's way to ask for what only loginwindow (root) can do: one
@@ -151,13 +154,13 @@ prepare_session_config(void)
  * installed (a NextBSD build without #608) the shell prints nothing.
  */
 static char *
-automatic_login_user(void)
+autologin_user_says(const char *command)
 {
 	char line[256];
 	FILE *fp;
 	size_t len;
 
-	fp = popen(LW_AUTOLOGIN_USER " -g 2>/dev/null", "r");
+	fp = popen(command, "r");
 	if (fp == NULL)
 		return (NULL);
 	if (fgets(line, sizeof(line), fp) == NULL)
@@ -166,6 +169,58 @@ automatic_login_user(void)
 	len = strcspn(line, "\n");
 	line[len] = '\0';
 	return (len > 0 ? strdup(line) : NULL);
+}
+
+static char *
+automatic_login_user(void)
+{
+	return (autologin_user_says(LW_AUTOLOGIN_USER " -g 2>/dev/null"));
+}
+
+/* Remember who logged in, for the next panel. */
+static void
+record_last_user(const char *name)
+{
+	FILE *fp;
+
+	fp = fopen(LW_LAST_USER ".new", "w");
+	if (fp == NULL) {
+		syslog(LOG_WARNING, "%s.new: %m", LW_LAST_USER);
+		return;
+	}
+	fprintf(fp, "%s\n", name);
+	if (fclose(fp) != 0 || rename(LW_LAST_USER ".new", LW_LAST_USER) != 0)
+		syslog(LOG_WARNING, "%s: %m", LW_LAST_USER);
+}
+
+/*
+ * The name to show in the panel's Name field, or NULL to leave it empty
+ * (nextbsd/nextbsd#858).
+ *
+ * Whoever logged in last, automatically or from the panel, while that
+ * account still exists: logging in as somebody else changes it. On a
+ * machine nobody has logged in to yet, autologin-user -p names the admin
+ * account while it has no password and the machine isn't joined to a
+ * directory; an autologin-user without -p prints nothing.
+ */
+static char *
+prefilled_user(void)
+{
+	char line[256];
+	FILE *fp;
+	size_t len;
+
+	fp = fopen(LW_LAST_USER, "r");
+	if (fp != NULL) {
+		if (fgets(line, sizeof(line), fp) == NULL)
+			line[0] = '\0';
+		fclose(fp);
+		len = strcspn(line, "\n");
+		line[len] = '\0';
+		if (len > 0 && getpwnam(line) != NULL)
+			return (strdup(line));
+	}
+	return (autologin_user_says(LW_AUTOLOGIN_USER " -p 2>/dev/null"));
 }
 
 static void
@@ -252,16 +307,30 @@ run_shutdown(const char *how)
 
 - (void) showPanel
 {
+	/*
+	 * The whole main screen, not its usable area: the login window
+	 * covers everything, and the usable area can still be the last
+	 * session's (short of the Dock's strip), which put the panel off
+	 * centre after a logout.
+	 */
 	NSScreen *main = [NSScreen mainScreen];
-	NSRect sf = main ? [main visibleFrame] : NSMakeRect(0, 0, 1920, 1080);
+	NSRect sf = main ? [main frame] : NSMakeRect(0, 0, 1920, 1080);
 	NSRect wf = [window frame];
 	wf.origin.x = sf.origin.x + floor((sf.size.width  - wf.size.width)  / 2);
 	wf.origin.y = sf.origin.y + floor((sf.size.height - wf.size.height) / 2);
 	[window setFrame: wf display: NO];
+	char *prefill = prefilled_user();
+
 	[panel reset];
+	if (prefill != NULL)
+		[[panel nameField] setStringValue:
+		    [NSString stringWithUTF8String: prefill]];
 	[window makeKeyAndOrderFront: nil];
 	[NSApp activateIgnoringOtherApps: YES];
-	[window makeFirstResponder: [panel nameField]];
+	/* With the name filled in, Return in the Password field logs in. */
+	[window makeFirstResponder: prefill != NULL ?
+	    (id)[panel passwordField] : (id)[panel nameField]];
+	free(prefill);
 	[window display];
 }
 
@@ -466,6 +535,7 @@ run_shutdown(const char *how)
  */
 - (void) beginSessionForUser: (const char *)name pam: (pam_handle_t *)pamh
 {
+	record_last_user(name);
 	[window orderOut: nil];
 	[self performSelector: @selector(startSession:)
 		   withObject: [NSArray arrayWithObjects:
