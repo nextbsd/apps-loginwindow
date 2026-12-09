@@ -141,7 +141,16 @@ done
 
 if cmd=$(app_command "$1"); then
 	"$cmd" &
-	wait $!
+	fg=$!
+	# Welcome (nextbsd/nextbsd#851): the first-login assistant, once the
+	# desktop is up, since it asks Workspace to apply the style chosen.
+	# It decides for itself whether to show: once per account on an
+	# installed system, at every start of live media; otherwise it
+	# quits at once.
+	if welcome=$(app_command Welcome.app 2>/dev/null); then
+		(wait_for_window $fg; "$welcome") &
+	fi
+	wait $fg
 else
 	echo "session: nothing to run in the foreground; ending" >&2
 fi
