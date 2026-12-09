@@ -267,6 +267,12 @@ run_shutdown(const char *how)
 	panel = [[LWPanelView alloc] initWithFrame: pf delegate: self];
 	[background addSubview: panel];
 
+	/* GNUstep doesn't send this one to the delegate by itself. */
+	[[NSNotificationCenter defaultCenter] addObserver: self
+	    selector: @selector(applicationDidChangeScreenParameters:)
+	    name: NSApplicationDidChangeScreenParametersNotification
+	    object: NSApp];
+
 	signal(SIGTERM, on_signal);
 	signal(SIGINT, on_signal);
 	signal(SIGHUP, on_signal);
@@ -305,20 +311,38 @@ run_shutdown(const char *how)
 	return (YES);
 }
 
-- (void) showPanel
+/*
+ * The window covers the whole main screen, not its usable area (that
+ * can still be the last session's, short of the Dock's strip), with the
+ * panel in the middle and the footer at the bottom. The window is made
+ * once, at the size of the screen then: after the display's mode
+ * changes it is made the new size, or a smaller screen showed the panel
+ * off centre and cut off, the footer below the edge.
+ */
+- (void) fitToScreen
 {
-	/*
-	 * The whole main screen, not its usable area: the login window
-	 * covers everything, and the usable area can still be the last
-	 * session's (short of the Dock's strip), which put the panel off
-	 * centre after a logout.
-	 */
 	NSScreen *main = [NSScreen mainScreen];
 	NSRect sf = main ? [main frame] : NSMakeRect(0, 0, 1920, 1080);
-	NSRect wf = [window frame];
-	wf.origin.x = sf.origin.x + floor((sf.size.width  - wf.size.width)  / 2);
-	wf.origin.y = sf.origin.y + floor((sf.size.height - wf.size.height) / 2);
-	[window setFrame: wf display: NO];
+	NSSize ps = [panel frame].size;
+
+	[window setFrame: sf display: NO];
+	[background setFrame: NSMakeRect(0, 0, NSWidth(sf), NSHeight(sf))];
+	/* Its home: where -reset and the shake put it back. */
+	[panel setHome: NSMakePoint(floor((NSWidth(sf) - ps.width) / 2),
+	    floor((NSHeight(sf) - ps.height) / 2))];
+	[background setNeedsDisplay: YES];
+}
+
+- (void) applicationDidChangeScreenParameters: (NSNotification *)n
+{
+	[self fitToScreen];
+	if ([window isVisible])
+		[window display];
+}
+
+- (void) showPanel
+{
+	[self fitToScreen];
 	char *prefill = prefilled_user();
 
 	[panel reset];
