@@ -38,6 +38,9 @@ loginwindow_RESOURCE_FILES = \
 	Resources/Cube.png \
 	Resources/Fonts
 
+loginwindow_LANGUAGES = English Japanese
+loginwindow_LOCALIZED_RESOURCE_FILES = Localizable.strings
+
 ADDITIONAL_OBJCFLAGS += -Wall -Wno-import
 ADDITIONAL_GUI_LIBS += -lWindowServerClient -lfontconfig -lpam -lutil
 

@@ -1,0 +1,23 @@
+/* Source/LWLoginView.m:345 */
+"Confirm Restart" = "再起動を確認";
+
+/* Source/LWLoginView.m:345 */
+"Restart" = "再起動";
+
+/* Source/LWLoginView.m:347 */
+"Confirm Shut Down" = "電源オフを確認";
+
+/* Source/LWLoginView.m:347 */
+"Shut Down" = "電源オフ";
+
+/* Source/LWLoginView.m:349 */
+"Log In" = "ログイン";
+
+/* Source/LWLoginView.m:462 */
+"The BSD of the 21st century." = "21 世紀の BSD";
+
+/* Source/LWLoginView.m:465 */
+"Name" = "名前";
+
+/* Source/LWLoginView.m:466 */
+"Password" = "パスワード";
