@@ -35,6 +35,16 @@ echo "--- session for $USER started $(date)"
 [ -n "$CONF" ] && GNUSTEP_CONFIG_FILE=$CONF && export GNUSTEP_CONFIG_FILE
 TOOLS=${GNUSTEP_SYSTEM_TOOLS:-/System/Library/Tools}
 
+# GNUstep converts C strings, file names among them, with Latin-1 unless
+# GNUSTEP_STRING_ENCODING says otherwise, whatever the locale is: a file
+# named 日本語.txt can't be listed by name, renamed to or opened. When the
+# locale is UTF-8 (login.conf's lang=, C.UTF-8 by default), make GNUstep's
+# UTF-8 too. A value from the login class or ~/.login_conf is kept.
+if [ -z "${GNUSTEP_STRING_ENCODING:-}" ] && [ "$(locale charmap 2>/dev/null)" = UTF-8 ]; then
+	GNUSTEP_STRING_ENCODING=NSUTF8StringEncoding
+	export GNUSTEP_STRING_ENCODING
+fi
+
 # A GSBackend in the user's own NSGlobalDomain overrides the session
 # config. Only then switch it for this session, and put the old value
 # back when the session ends (or at the next login, if this one didn't
