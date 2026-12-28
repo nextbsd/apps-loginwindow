@@ -106,23 +106,33 @@ console_take_back(void)
 #define LW_CONSOLE_JOB		"org.nextbsd.loginwindow.console"
 #define LW_LAUNCHCTL		"/bin/launchctl"
 
-/* Is the console the screen: is a vt(4) terminal among kern.console's? */
+/*
+ * Is a kern.console string's console the screen? The string is
+ * "active,.../available,...", and /dev/console is the first active one
+ * (the head of the kernel's console list). Only that one counts: with a
+ * UART first (boot_multicons, a serial-primary ConOut) /dev/console is
+ * the serial line, where org.nextbsd.getty runs a login already, even
+ * when a vt(4) terminal is active too.
+ */
+static BOOL
+console_list_is_screen(const char *list)
+{
+	size_t n = strcspn(list, ",/");
+
+	return (n > 4 && strncmp(list, "ttyv", 4) == 0);
+}
+
+/* Is the console the screen: is /dev/console a vt(4) terminal? */
 static BOOL
 console_is_screen(void)
 {
-	char buf[256], *p, *tok;
+	char buf[256];
 	size_t len = sizeof(buf) - 1;
 
 	if (sysctlbyname("kern.console", buf, &len, NULL, 0) < 0)
 		return (NO);
 	buf[len] = '\0';
-	/* "active,.../available,...": the active ones come first */
-	if ((p = strchr(buf, '/')) != NULL)
-		*p = '\0';
-	for (p = buf; (tok = strsep(&p, ",")) != NULL;)
-		if (strncmp(tok, "ttyv", 4) == 0)
-			return (YES);
-	return (NO);
+	return (console_list_is_screen(buf));
 }
 
 /*
