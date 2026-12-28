@@ -112,7 +112,7 @@ The cube comes from `NextBSD.png` in [nextbsd-theme](https://github.com/nextbsd/
 
 ## Booting to loginwindow
 
-[nextbsd-gnustep](https://github.com/pkgdemon/nextbsd-gnustep)'s `enable-loginwindow.sh` makes the machine boot to the login panel: it enables WindowServer's LaunchDaemon and copies this plist into `/System/Library/LaunchDaemons` and loads it. `disable-loginwindow.sh` undoes both. loginwindow waits up to a minute for WindowServer to answer, with backoff, and exits if it doesn't; launchd then starts it again.
+[nextbsd-gnustep](https://github.com/pkgdemon/nextbsd-gnustep)'s `enable-loginwindow.sh` makes the machine boot to the login panel: it enables WindowServer's LaunchDaemon and copies this plist into `/System/Library/LaunchDaemons` and loads it. `disable-loginwindow.sh` undoes both. loginwindow sends WindowServer one hello and waits for the answer. launchd holds WindowServer's Mach service from boot, so the hello queues until WindowServer checks in; there is no retry loop. loginwindow exits only if no job declares the service or WindowServer dies holding the hello, and launchd then starts it again.
 
 An installed `org.nextbsd.loginwindow.plist` tells NextBSD a graphical login owns the console: `org.nextbsd.getty` stays off `ttyv0`, and console automatic login and the banner stand down. That needs nextbsd-userland#606; until it's in your NextBSD build, getty only steps aside for Gershwin's loginwindow.
 

@@ -12,8 +12,9 @@
   "a graphical login owns the console": getty stays off ttyv0, and console
   automatic login and the banner stand down (nextbsd-userland#606).
 
-  loginwindow runs as root, waits (with backoff, up to a minute) until
-  the WindowServer Mach service org.nextbsd.windowserver answers, and
+  loginwindow runs as root, sends one hello to the WindowServer Mach
+  service org.nextbsd.windowserver (launchd queues it until WindowServer
+  checks in) and waits for the answer with no retry loop, and
   selects the nextbsd GNUstep backend for itself. KeepAlive restarts it
   if it exits; a new loginwindow stops whatever an earlier one left
   running before it starts the next session.

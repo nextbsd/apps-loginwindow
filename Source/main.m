@@ -5,16 +5,14 @@
  * loginwindow: the graphical login for the NextBSD WindowServer.
  *
  * Before AppKit loads a backend, main() waits until WindowServer
- * answers, makes the bundled Inter fonts visible to fontconfig, and
- * pins the defaults loginwindow depends on (the nextbsd backend, no
- * theme, no app icon) in the argument domain, so root's own defaults
- * can't change them.
+ * answers (one hello that launchd queues until it does), makes the
+ * bundled Inter fonts visible to fontconfig, and pins the defaults
+ * loginwindow depends on (the nextbsd backend, no theme, no app icon)
+ * in the argument domain, so root's own defaults can't change them.
  */
 
 #include <sys/types.h>
-#include <sys/wait.h>
 
-#include <errno.h>
 #include <fontconfig/fontconfig.h>
 #include <signal.h>
 #include <stdio.h>
@@ -33,63 +31,27 @@
 #define LW_BACKEND	@"libgnustep-nextbsd"
 
 /*
- * One connection attempt in a child process, so a server that launchd
- * has registered but that never answers can't hang loginwindow: the
- * child gets three seconds.
- */
-static int
-probe_window_server(void)
-{
-	pid_t pid;
-	int status;
-
-	pid = fork();
-	if (pid < 0)
-		return (-1);
-	if (pid == 0) {
-		ws_connection_t *c;
-
-		alarm(3);
-		c = ws_connect("loginwindow", WS_CONNECT_CONTROL);
-		if (c == NULL)
-			_exit(1);
-		if (ws_sync(c) != 0)
-			_exit(1);
-		ws_disconnect(c);
-		_exit(0);
-	}
-	while (waitpid(pid, &status, 0) < 0)
-		if (errno != EINTR)
-			return (-1);
-	return (WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -1);
-}
-
-/*
- * Waits for WindowServer, backing off from a quarter second to two
- * seconds between attempts. After a minute it gives up; launchd
- * (KeepAlive) starts loginwindow again.
+ * Waits for WindowServer the XNU way: one hello to the service, whose
+ * port launchd holds from boot (MachServices in WindowServer's plist).
+ * The hello queues there until WindowServer has found its display and
+ * checked in, and WS_CONNECT_WAIT awaits the reply with no timeout, so
+ * there is no probe loop and no backoff. It fails only if no job
+ * declares the service (WindowServer isn't enabled) or WindowServer dies
+ * holding the hello; launchd (KeepAlive) then starts loginwindow again.
  */
 static BOOL
 wait_for_window_server(void)
 {
-	useconds_t delay = 250000;
-	int elapsed = 0;		/* ms, roughly */
-	BOOL logged = NO;
+	ws_connection_t *c;
 
-	while (probe_window_server() != 0) {
-		if (!logged) {
-			syslog(LOG_NOTICE, "waiting for WindowServer (%s)",
-			    getenv("WS_SERVICE_NAME") ? getenv("WS_SERVICE_NAME")
-			    : "org.nextbsd.windowserver");
-			logged = YES;
-		}
-		if (elapsed > 60000)
-			return (NO);
-		usleep(delay);
-		elapsed += delay / 1000 + 100;
-		if (delay < 2000000)
-			delay *= 2;
+	c = ws_connect("loginwindow", WS_CONNECT_CONTROL | WS_CONNECT_WAIT);
+	if (c == NULL) {
+		syslog(LOG_ERR, "WindowServer (%s): %m",
+		    getenv("WS_SERVICE_NAME") ? getenv("WS_SERVICE_NAME")
+		    : "org.nextbsd.windowserver");
+		return (NO);
 	}
+	ws_disconnect(c);
 	return (YES);
 }
 
@@ -152,10 +114,8 @@ main(int argc, const char **argv)
 	/* Before anything forks, so session processes stay ours. */
 	[LWSession becomeReaper];
 
-	if (!wait_for_window_server()) {
-		syslog(LOG_ERR, "WindowServer didn't answer; giving up");
+	if (!wait_for_window_server())
 		return (EXIT_FAILURE);
-	}
 
 	pool = [NSAutoreleasePool new];
 	add_bundled_fonts();
