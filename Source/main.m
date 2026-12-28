@@ -5,10 +5,10 @@
  * loginwindow: the graphical login for the NextBSD WindowServer.
  *
  * Before AppKit loads a backend, main() waits until WindowServer
- * answers (one hello that launchd queues until it does), makes the bundled Inter fonts visible to fontconfig, and
- * pins the defaults loginwindow depends on (the nextbsd backend, no
- * theme, no app icon) in the argument domain, so root's own defaults
- * can't change them.
+ * answers (one hello that launchd queues until it does), makes the
+ * bundled Inter fonts visible to fontconfig, and pins the defaults
+ * loginwindow depends on (the nextbsd backend, no theme, no app icon)
+ * in the argument domain, so root's own defaults can't change them.
  */
 
 #include <sys/types.h>
