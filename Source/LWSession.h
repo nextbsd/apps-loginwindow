@@ -66,8 +66,9 @@
 /* Reaps children; YES once the session leader has exited. */
 - (BOOL) leaderHasExited;
 
-/* Refreshes the session record (cheap; rate-limited internally). */
-- (void) updateRecord;
+/* Rewrites the record (at most every 2 s); NO if it must be tried again
+   shortly (the clock was stepped in the middle). */
+- (BOOL) updateRecord;
 
 /*
  * Stops every process of the session (SIGTERM, a grace period, then

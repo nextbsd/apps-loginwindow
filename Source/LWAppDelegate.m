@@ -6,6 +6,7 @@
  * session, waits for it to end, and shows the panel again.
  */
 
+#include <sys/event.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -45,12 +46,29 @@
  */
 #define LW_CONTROL_SOCKET	LW_RUN_DIR "/control"
 
+/*
+ * Nothing here ticks (nextbsd/nextbsd#1120). One kqueue, watched by the run
+ * loop, tells loginwindow everything it waits for, as dispatch sources tell
+ * a Mac's loginwindow: SIGTERM/SIGINT/SIGHUP (launchd stopping the job),
+ * SIGCHLD, a caller on the control socket, and the session's processes --
+ * the leader's exit, and every fork and exit below it (NOTE_TRACK), which
+ * is when the session record changes.
+ */
 static volatile sig_atomic_t quitSignal = 0;
 
+/* The signals stay caught, so they don't kill loginwindow before the
+   kqueue reports them; the kqueue is what acts on them. */
 static void
 on_signal(int sig)
 {
 	quitSignal = sig;
+}
+
+static NSArray *
+watched_modes(void)
+{
+	return ([NSArray arrayWithObjects: NSDefaultRunLoopMode,
+	    NSEventTrackingRunLoopMode, NSModalPanelRunLoopMode, nil]);
 }
 
 /* "NextBSD 27.0.0" from SystemVersion.plist, or the fallback. */
@@ -277,9 +295,7 @@ run_shutdown(const char *how)
 	signal(SIGINT, on_signal);
 	signal(SIGHUP, on_signal);
 	control = [self openControl];
-	tick = [NSTimer scheduledTimerWithTimeInterval: 0.25
-	    target: self selector: @selector(tick:) userInfo: nil
-	    repeats: YES];
+	[self watchEvents];
 
 	if (![self logInAutomatically])
 		[self showPanel];
@@ -371,36 +387,156 @@ run_shutdown(const char *how)
 	return (quitSignal != 0 ? NSTerminateNow : NSTerminateCancel);
 }
 
-- (void) tick: (NSTimer *)t
+- (void) watchEvents
 {
-	if (quitSignal != 0) {
-		syslog(LOG_NOTICE, "signal %d: ending the session and exiting",
-		    (int)quitSignal);
-		if (session != nil) {
-			[session end];
-			[session release];
-			session = nil;
+	struct kevent ev[5];
+	NSRunLoop *loop = [NSRunLoop currentRunLoop];
+	NSArray *modes = watched_modes();
+	NSUInteger i;
+	int n = 0;
+
+	if ((kq = kqueue()) < 0) {
+		syslog(LOG_ERR, "kqueue: %m");
+		exit(EXIT_FAILURE);
+	}
+	EV_SET(&ev[n++], SIGTERM, EVFILT_SIGNAL, EV_ADD, 0, 0, NULL);
+	EV_SET(&ev[n++], SIGINT, EVFILT_SIGNAL, EV_ADD, 0, 0, NULL);
+	EV_SET(&ev[n++], SIGHUP, EVFILT_SIGNAL, EV_ADD, 0, 0, NULL);
+	EV_SET(&ev[n++], SIGCHLD, EVFILT_SIGNAL, EV_ADD, 0, 0, NULL);
+	if (control >= 0)
+		EV_SET(&ev[n++], control, EVFILT_READ, EV_ADD, 0, 0, NULL);
+	if (kevent(kq, ev, n, NULL, 0, NULL) < 0) {
+		syslog(LOG_ERR, "kevent: %m");
+		exit(EXIT_FAILURE);
+	}
+	for (i = 0; i < [modes count]; i++)
+		[loop addEvent: (void *)(intptr_t)kq type: ET_RDESC
+		    watcher: (id<RunLoopEvents>)self
+		    forMode: [modes objectAtIndex: i]];
+	/* a signal that came before the kqueue */
+	if (quitSignal != 0)
+		[self quit: quitSignal];
+}
+
+/*
+ * Follows a new session's processes: the leader's exit ends the session,
+ * every fork and exit below it rewrites the record. Processes the leader
+ * forked before this aren't followed themselves, but they are in the
+ * record (LWSession finds members by reaper and session id), which is
+ * written again shortly after the start for them.
+ */
+- (void) watchSession
+{
+	struct kevent ev;
+
+	EV_SET(&ev, [session leader], EVFILT_PROC, EV_ADD,
+	    NOTE_EXIT | NOTE_FORK | NOTE_TRACK, 0, NULL);
+	if (kevent(kq, &ev, 1, NULL, 0, NULL) < 0) {
+		/* gone already (ESRCH): end it now */
+		if ([session leaderHasExited])
+			[self performSelector: @selector(sessionEnded)
+			    withObject: nil afterDelay: 0];
+		else
+			syslog(LOG_ERR, "kevent session leader %d: %m",
+			    (int)[session leader]);
+	}
+	[self scheduleRecord];
+}
+
+- (void) receivedEvent: (void *)data
+		  type: (RunLoopEventType)type
+		 extra: (void *)extra
+	       forMode: (NSString *)mode
+{
+	struct timespec zero = { 0, 0 };
+	struct kevent ev[16];
+	BOOL children = NO, members = NO, leader = NO;
+	int i, n;
+
+	while ((n = kevent(kq, NULL, 0, ev, 16, &zero)) > 0) {
+		for (i = 0; i < n; i++) {
+			switch (ev[i].filter) {
+			case EVFILT_SIGNAL:
+				if (ev[i].ident == SIGCHLD)
+					children = YES;
+				else
+					[self quit: (int)ev[i].ident];
+				break;
+			case EVFILT_READ:
+				[self serveControl];
+				break;
+			case EVFILT_PROC:
+				if (session != nil &&
+				    (pid_t)ev[i].ident == [session leader] &&
+				    (ev[i].fflags & NOTE_EXIT))
+					leader = YES;
+				else
+					members = YES;
+				break;
+			}
 		}
-		exit(EXIT_SUCCESS);
+		if (n < 16)
+			break;
 	}
-	[self serveControl];
-	if (session == nil) {
+	if (children || leader) {
 		[LWSession reapChildren];
-		return;
+		/* the leader's NOTE_EXIT, or its SIGCHLD if NOTE_TRACK
+		   couldn't follow it */
+		if (session != nil && [session leaderHasExited]) {
+			[self sessionEnded];
+			return;
+		}
 	}
-	if ([session leaderHasExited]) {
+	if (members)
+		[self scheduleRecord];
+}
+
+/* Launchd is stopping the job: end the session, then exit. */
+- (void) quit: (int)sig
+{
+	syslog(LOG_NOTICE, "signal %d: ending the session and exiting", sig);
+	if (session != nil) {
 		[session end];
 		[session release];
 		session = nil;
-		if (afterSession != NULL) {
-			run_shutdown(afterSession);
-			afterSession = NULL;
-			return;
-		}
-		[self showPanel];
-	} else {
-		[session updateRecord];
 	}
+	exit(EXIT_SUCCESS);
+}
+
+/* The session's leader exited: the session is over. */
+- (void) sessionEnded
+{
+	if (session == nil)
+		return;
+	[session end];
+	[session release];
+	session = nil;
+	if (afterSession != NULL) {
+		run_shutdown(afterSession);
+		afterSession = NULL;
+		return;
+	}
+	[self showPanel];
+}
+
+/* The members changed: rewrite the record once they settle (2 s). */
+- (void) scheduleRecord
+{
+	if (session == nil || recordTimer != nil)
+		return;
+	recordTimer = [NSTimer scheduledTimerWithTimeInterval: 2.0
+	    target: self selector: @selector(writeRecord:) userInfo: nil
+	    repeats: NO];
+}
+
+- (void) writeRecord: (NSTimer *)t
+{
+	recordTimer = nil;
+	if (session != nil && ![session updateRecord])
+		/* the clock was stepped while it was written */
+		recordTimer = [NSTimer scheduledTimerWithTimeInterval: 1.0
+		    target: self selector: @selector(writeRecord:)
+		    userInfo: nil repeats: NO];
 }
 
 /* LW_CONTROL_SOCKET, listening and non-blocking, open to everyone: the
@@ -518,7 +654,9 @@ run_shutdown(const char *how)
 	if (session == nil) {
 		[self showPanel];
 		[panel rejectPassword];
+		return;
 	}
+	[self watchSession];
 }
 
 - (void) panelLogIn: (id)sender
