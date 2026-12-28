@@ -56,6 +56,37 @@
  */
 static volatile sig_atomic_t quitSignal = 0;
 
+/*
+ * /dev/console belongs to whoever is at the screen, as on macOS
+ * (crw--w--w- user staff), so `stat -f %Su /dev/console` names the console
+ * user, as SCDynamicStore's State:/Users/ConsoleUser does. root's, 0600,
+ * while the login window is up.
+ */
+#define LW_CONSOLE_DEVICE	"/dev/console"
+
+static void
+console_owner(uid_t uid, gid_t gid, mode_t mode)
+{
+	if (chown(LW_CONSOLE_DEVICE, uid, gid) < 0)
+		syslog(LOG_WARNING, "chown %s: %m", LW_CONSOLE_DEVICE);
+	if (chmod(LW_CONSOLE_DEVICE, mode) < 0)
+		syslog(LOG_WARNING, "chmod %s: %m", LW_CONSOLE_DEVICE);
+}
+
+static void
+console_give(uid_t uid)
+{
+	struct passwd *pw = getpwuid(uid);
+
+	console_owner(uid, pw != NULL ? pw->pw_gid : 0, 0622);
+}
+
+static void
+console_take_back(void)
+{
+	console_owner(0, 0, 0600);
+}
+
 /* The signals stay caught, so they don't kill loginwindow before the
    kqueue reports them; the kqueue is what acts on them. */
 static void
@@ -294,6 +325,8 @@ run_shutdown(const char *how)
 	signal(SIGTERM, on_signal);
 	signal(SIGINT, on_signal);
 	signal(SIGHUP, on_signal);
+	/* whatever an earlier loginwindow left: nobody is logged in yet */
+	console_take_back();
 	control = [self openControl];
 	[self watchEvents];
 
@@ -499,6 +532,7 @@ run_shutdown(const char *how)
 		[session end];
 		[session release];
 		session = nil;
+		console_take_back();
 	}
 	exit(EXIT_SUCCESS);
 }
@@ -511,6 +545,7 @@ run_shutdown(const char *how)
 	[session end];
 	[session release];
 	session = nil;
+	console_take_back();
 	if (afterSession != NULL) {
 		run_shutdown(afterSession);
 		afterSession = NULL;
@@ -619,6 +654,7 @@ run_shutdown(const char *how)
 	[session end];
 	[session release];
 	session = nil;
+	console_take_back();
 	if (afterSession != NULL) {
 		run_shutdown(afterSession);
 		afterSession = NULL;
@@ -656,6 +692,7 @@ run_shutdown(const char *how)
 		[panel rejectPassword];
 		return;
 	}
+	console_give([session uid]);
 	[self watchSession];
 }
 
