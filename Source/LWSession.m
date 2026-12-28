@@ -17,8 +17,9 @@
  * jobs) are in neither set and are never touched.
  *
  * Records: LW_RUN_DIR/<uid>.session lists the boot, the user, uid,
- * session id and every member pid with its start time, rewritten every few
- * seconds. If loginwindow dies, the next one stops what the record names
+ * session id and every member pid with its start time, rewritten when the
+ * members change: loginwindow follows the leader and everything it forks
+ * with kqueue (EVFILT_PROC, NOTE_TRACK; LWAppDelegate.m). If loginwindow dies, the next one stops what the record names
  * before it starts a new session. The start time guards against reused
  * pids, and the boot (kern.boot_id) against records left from an earlier
  * boot.
@@ -634,8 +635,8 @@ stop_recorded(const char *path)
 	 * look it up as well (a pid with another start time is not ours).
 	 * The start time is compared as time since boot, so a step of the
 	 * wall clock doesn't make the leader look like somebody else; a
-	 * lookup the step fell in the middle of proves nothing either way
-	 * and is simply tried again at the next tick.
+	 * lookup the step fell in the middle of proves nothing either way:
+	 * the leader's NOTE_EXIT still ends the session.
 	 */
 	btok = boot_time(&bt) == 0;
 	if (proc_get(leader, &kp) != 0 || kp.ki_stat == SZOMB) {
@@ -650,7 +651,7 @@ stop_recorded(const char *path)
 	return (leaderExited);
 }
 
-- (void) updateRecord
+- (BOOL) updateRecord
 {
 	NSTimeInterval now = monotonic_now();
 	struct timeval bt, bt2;
@@ -662,17 +663,17 @@ stop_recorded(const char *path)
 	int fd;
 
 	if (recordPath == nil || (lastRecord != 0 && now - lastRecord < 2.0))
-		return;
+		return (YES);
 	if (boot_time(&bt) != 0)
-		return;
+		return (NO);
 	lastRecord = now;
 	path = [recordPath fileSystemRepresentation];
 	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
 	if ((fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600)) < 0)
-		return;
+		return (YES);
 	if ((f = fdopen(fd, "w")) == NULL) {
 		close(fd);
-		return;
+		return (YES);
 	}
 	fprintf(f, "# loginwindow session record\n");
 	if (boot_id()[0] != '\0')
@@ -689,17 +690,18 @@ stop_recorded(const char *path)
 			    proc_since_boot(&kp, &bt));
 	}
 	free(pids);
-	/* A clock step in the middle: write it again at the next tick. */
+	/* A clock step in the middle: the caller writes it again shortly. */
 	if (boot_time(&bt2) != 0 || !same_boot_time(&bt, &bt2)) {
 		fclose(f);
 		unlink(tmp);
 		lastRecord = 0;
-		return;
+		return (NO);
 	}
 	if (fclose(f) == 0)
 		rename(tmp, path);
 	else
 		unlink(tmp);
+	return (YES);
 }
 
 - (void) end

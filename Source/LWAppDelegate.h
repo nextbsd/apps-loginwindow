@@ -15,7 +15,9 @@
 	LWBackgroundView *background;
 	LWPanelView	*panel;
 	LWSession	*session;
-	NSTimer		*tick;
+	int		 kq;		/* signals, the control socket, the
+					   session's processes */
+	NSTimer		*recordTimer;	/* a record rewrite is due */
 	int		 control;	/* LW_CONTROL_SOCKET, listening */
 	const char	*afterSession;	/* shutdown(8) flag once it ends */
 }
