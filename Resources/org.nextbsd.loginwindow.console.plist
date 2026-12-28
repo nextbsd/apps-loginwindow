@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Copyright (c) 2026, Joseph Maloney
+  SPDX-License-Identifier: BSD-2-Clause
+
+  loginwindow's >console (nextbsd/nextbsd#1125): a one-shot getty on
+  /dev/console. loginwindow loads it from its bundle after WindowServer
+  has given the screen to the kernel console, follows the getty (and
+  the login(1) it becomes) with EVFILT_PROC, and unloads it when it
+  exits. No KeepAlive: one text login, then the login window again.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>org.nextbsd.loginwindow.console</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/libexec/getty</string>
+		<string>Pc</string>
+		<string>console</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<false/>
+</dict>
+</plist>

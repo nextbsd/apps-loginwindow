@@ -20,5 +20,9 @@
 	NSTimer		*recordTimer;	/* a record rewrite is due */
 	int		 control;	/* LW_CONTROL_SOCKET, listening */
 	const char	*afterSession;	/* shutdown(8) flag once it ends */
+	/* >console: the text login that has the screen */
+	void		*consoleWS;	/* ws_connection_t that released it */
+	pid_t		 consolePid;	/* its getty, then login(1) */
+	BOOL		 consoleUp;
 }
 @end

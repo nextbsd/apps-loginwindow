@@ -8,6 +8,8 @@
 
 #include <sys/event.h>
 #include <sys/socket.h>
+#include <sys/sysctl.h>
+#include <sys/wait.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 
@@ -25,6 +27,8 @@
 #import "LWAppDelegate.h"
 #import "LWAuth.h"
 #import "LWSession.h"
+
+#include <WindowServer/WSClient.h>
 
 #define LW_SYSTEM_VERSION \
 	@"/System/Library/CoreServices/SystemVersion.plist"
@@ -85,6 +89,100 @@ static void
 console_take_back(void)
 {
 	console_owner(0, 0, 0600);
+}
+
+/*
+ * >console, as on macOS (nextbsd/nextbsd#1125): the user name ">console"
+ * with no password gives the screen to a text login on the console. The
+ * panel goes, WindowServer gives the screen to the kernel console
+ * (WS_MSG_CONSOLE: it drops DRM master), and launchd runs a one-shot
+ * getty on /dev/console from the job in loginwindow's bundle. The getty,
+ * then the login(1) it becomes, is followed with EVFILT_PROC; when it
+ * exits the job is unloaded, WindowServer takes the screen back and the
+ * panel comes again. With a serial console there is no screen console
+ * to give it to (the serial getty is there already): refused.
+ */
+#define LW_CONSOLE_NAME		@">console"
+#define LW_CONSOLE_JOB		"org.nextbsd.loginwindow.console"
+#define LW_LAUNCHCTL		"/bin/launchctl"
+
+/* Is the console the screen: is a vt(4) terminal among kern.console's? */
+static BOOL
+console_is_screen(void)
+{
+	char buf[256], *p, *tok;
+	size_t len = sizeof(buf) - 1;
+
+	if (sysctlbyname("kern.console", buf, &len, NULL, 0) < 0)
+		return (NO);
+	buf[len] = '\0';
+	/* "active,.../available,...": the active ones come first */
+	if ((p = strchr(buf, '/')) != NULL)
+		*p = '\0';
+	for (p = buf; (tok = strsep(&p, ",")) != NULL;)
+		if (strncmp(tok, "ttyv", 4) == 0)
+			return (YES);
+	return (NO);
+}
+
+/*
+ * launchctl with these arguments; its standard output into out (if not
+ * NULL). Returns its exit status, -1 if it didn't run.
+ */
+static int
+launchctl(const char *const argv[], char *out, size_t outlen)
+{
+	int fds[2] = { -1, -1 }, status;
+	size_t got = 0;
+	ssize_t n;
+	pid_t pid;
+
+	if (out != NULL && pipe(fds) < 0)
+		return (-1);
+	pid = fork();
+	if (pid == 0) {
+		int null = open("/dev/null", O_RDWR);
+
+		dup2(null, 0);
+		dup2(out != NULL ? fds[1] : null, 1);
+		execv(LW_LAUNCHCTL, (char *const *)argv);
+		_exit(127);
+	}
+	if (out != NULL) {
+		close(fds[1]);
+		while (pid > 0 && got < outlen - 1 &&
+		    (n = read(fds[0], out + got, outlen - 1 - got)) > 0)
+			got += (size_t)n;
+		out[got] = '\0';
+		close(fds[0]);
+	}
+	if (pid < 0)
+		return (-1);
+	while (waitpid(pid, &status, 0) < 0)
+		if (errno != EINTR)
+			return (-1);
+	return (WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+}
+
+/* The console job's pid, from launchctl list's "PID" = N; or 0. */
+static pid_t
+console_job_pid(void)
+{
+	const char *argv[] = { "launchctl", "list", LW_CONSOLE_JOB, NULL };
+	char out[2048], *p;
+
+	if (launchctl(argv, out, sizeof(out)) != 0)
+		return (0);
+	if ((p = strstr(out, "\"PID\" = ")) == NULL)
+		return (0);
+	return ((pid_t)strtol(p + 8, NULL, 10));
+}
+
+static NSString *
+console_job_plist(void)
+{
+	return ([[NSBundle mainBundle] pathForResource:
+	    @LW_CONSOLE_JOB ofType: @"plist"]);
 }
 
 /* The signals stay caught, so they don't kill loginwindow before the
@@ -483,7 +581,7 @@ run_shutdown(const char *how)
 {
 	struct timespec zero = { 0, 0 };
 	struct kevent ev[16];
-	BOOL children = NO, members = NO, leader = NO;
+	BOOL children = NO, members = NO, leader = NO, console = NO;
 	int i, n;
 
 	while ((n = kevent(kq, NULL, 0, ev, 16, &zero)) > 0) {
@@ -499,6 +597,12 @@ run_shutdown(const char *how)
 				[self serveControl];
 				break;
 			case EVFILT_PROC:
+				if (consoleUp &&
+				    (pid_t)ev[i].ident == consolePid &&
+				    (ev[i].fflags & NOTE_EXIT)) {
+					console = YES;
+					break;
+				}
 				if (session != nil &&
 				    (pid_t)ev[i].ident == [session leader] &&
 				    (ev[i].fflags & NOTE_EXIT))
@@ -522,12 +626,16 @@ run_shutdown(const char *how)
 	}
 	if (members)
 		[self scheduleRecord];
+	if (console)
+		[self endConsole];
 }
 
 /* Launchd is stopping the job: end the session, then exit. */
 - (void) quit: (int)sig
 {
 	syslog(LOG_NOTICE, "signal %d: ending the session and exiting", sig);
+	if (consoleUp)
+		[self finishConsole];
 	if (session != nil) {
 		[session end];
 		[session release];
@@ -702,12 +810,17 @@ run_shutdown(const char *how)
 	char *password, *canonical = NULL;
 	pam_handle_t *pamh;
 
-	if (session != nil)
+	if (session != nil || consoleUp)
 		return;
 	name = [[[panel nameField] stringValue] stringByTrimmingCharactersInSet:
 	    [NSCharacterSet whitespaceAndNewlineCharacterSet]];
 	if ([name length] == 0) {
 		[panel rejectPassword];
+		return;
+	}
+	if ([name isEqualToString: LW_CONSOLE_NAME]) {
+		[[panel passwordField] setStringValue: @""];
+		[self beginConsole];
 		return;
 	}
 	password = strdup([[[panel passwordField] stringValue] UTF8String]);
@@ -741,6 +854,101 @@ run_shutdown(const char *how)
 		       [NSString stringWithUTF8String: name],
 		       [NSValue valueWithPointer: pamh], nil]
 		   afterDelay: 0];
+}
+
+/* ">console": the panel goes first, then the screen (startConsole). */
+- (void) beginConsole
+{
+	if (!console_is_screen()) {
+		syslog(LOG_NOTICE, ">console refused: the console is serial, "
+		    "and its getty is there already");
+		[panel rejectPassword];
+		return;
+	}
+	consoleUp = YES;
+	[window orderOut: nil];
+	[self performSelector: @selector(startConsole) withObject: nil
+	    afterDelay: 0];
+}
+
+/*
+ * WindowServer gives the screen to the kernel console, then launchd runs
+ * the one-shot getty, which is followed by EVFILT_PROC (endConsole).
+ */
+- (void) startConsole
+{
+	const char *load[] = { "launchctl", "load", NULL, NULL };
+	ws_connection_t *c;
+	struct kevent ev;
+	NSString *plist = console_job_plist();
+
+	c = ws_connect("loginwindow >console", WS_CONNECT_CONTROL);
+	if (c == NULL || ws_console_release(c) != 0) {
+		syslog(LOG_ERR, ">console: WindowServer kept the screen: %m");
+		if (c != NULL)
+			ws_disconnect(c);
+		consoleUp = NO;
+		[self showPanel];
+		[panel rejectPassword];
+		return;
+	}
+	consoleWS = c;
+	syslog(LOG_NOTICE, ">console: the screen is the text console's");
+	consolePid = 0;
+	if (plist != nil) {
+		load[2] = [plist fileSystemRepresentation];
+		if (launchctl(load, NULL, 0) == 0)
+			consolePid = console_job_pid();
+	}
+	if (consolePid <= 0) {
+		syslog(LOG_ERR, ">console: launchd didn't start %s",
+		    LW_CONSOLE_JOB);
+		[self endConsole];
+		return;
+	}
+	EV_SET(&ev, consolePid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT,
+	    0, NULL);
+	if (kevent(kq, &ev, 1, NULL, 0, NULL) < 0) {
+		/* gone already (ESRCH) */
+		[self endConsole];
+		return;
+	}
+	syslog(LOG_NOTICE, ">console: getty on /dev/console (pid %d)",
+	    (int)consolePid);
+}
+
+/* The text login ended (or never started): the screen and panel back. */
+- (void) endConsole
+{
+	if (!consoleUp)
+		return;
+	[self finishConsole];
+	[self showPanel];
+}
+
+/* The job gone, /dev/console root's, the screen WindowServer's again. */
+- (void) finishConsole
+{
+	const char *unload[] = { "launchctl", "unload", NULL, NULL };
+	NSString *plist = console_job_plist();
+
+	if (!consoleUp)
+		return;
+	if (plist != nil) {
+		unload[2] = [plist fileSystemRepresentation];
+		(void)launchctl(unload, NULL, 0);
+	}
+	consolePid = 0;
+	console_take_back();
+	if (consoleWS != NULL) {
+		if (ws_console_acquire(consoleWS) != 0)
+			syslog(LOG_ERR, ">console: WindowServer didn't take "
+			    "the screen back: %m");
+		ws_disconnect(consoleWS);
+		consoleWS = NULL;
+	}
+	consoleUp = NO;
+	syslog(LOG_NOTICE, ">console: back to the login window");
 }
 
 - (void) panelRestart: (id)sender
