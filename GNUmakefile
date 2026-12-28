@@ -34,6 +34,7 @@ loginwindow_OBJC_FILES = \
 
 loginwindow_RESOURCE_FILES = \
 	Resources/session \
+	Resources/org.nextbsd.loginwindow.console.plist \
 	Resources/SessionApps \
 	Resources/Cube.png \
 	Resources/Fonts

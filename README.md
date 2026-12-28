@@ -60,6 +60,12 @@ Type the name, then Tab and the password, then Return or click Log In. An accoun
 
 Restart and Shut Down ask once more in the panel itself: the first click changes the button to "Confirm Restart" or "Confirm Shut Down", and a second click within five seconds runs `/sbin/shutdown -r now` or `/sbin/shutdown -p now`.
 
+### The text console (`>console`)
+
+As on macOS, the name `>console` (no password) gives the screen to a text login on the console. The panel goes, WindowServer gives the screen to the kernel console (it drops DRM master), and launchd runs a one-shot getty on `/dev/console` from `Resources/org.nextbsd.loginwindow.console.plist`. loginwindow follows that getty, and the login(1) it becomes, with `EVFILT_PROC`. When it exits, loginwindow unloads the job, WindowServer takes the screen back and the panel comes again. If loginwindow is stopped meanwhile, the job goes and the screen comes back too. With a serial console (`kern.console` lists no `ttyv`), `>console` is refused, since the serial getty is there already.
+
+`/dev/console` belongs to whoever is at the screen, as on macOS. It is the user's, with their primary group and mode 0622, during a session, and root's, 0600, at the login window. So `stat -f %Su /dev/console` names the console user.
+
 ### PAM
 
 loginwindow uses its own service, `loginwindow`. It is NextBSD's `login` stack without two lines:
