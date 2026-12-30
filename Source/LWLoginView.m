@@ -342,11 +342,11 @@ ring(NSRect r, NSColor *c)
 {
 	switch (b) {
 	case LWButtonRestart:
-		return (armed == b ? @"Confirm Restart" : @"Restart");
+		return (armed == b ? NSLocalizedString(@"Confirm Restart", nil) : NSLocalizedString(@"Restart", nil));
 	case LWButtonShutDown:
-		return (armed == b ? @"Confirm Shut Down" : @"Shut Down");
+		return (armed == b ? NSLocalizedString(@"Confirm Shut Down", nil) : NSLocalizedString(@"Shut Down", nil));
 	case LWButtonLogIn:
-		return (@"Log In");
+		return (NSLocalizedString(@"Log In", nil));
 	default:
 		return (@"");
 	}
@@ -459,11 +459,11 @@ ring(NSRect r, NSColor *c)
 	/* Display type is set tight: -0.02 em. */
 	draw_tracked(@"NextBSD", title, HEX(C_TEXT), BORDER + TITLE_X,
 	    BORDER + TITLE_BASE, -0.02 * [title pointSize]);
-	draw_text(@"The BSD of the 21st century.", tag, HEX(C_LABEL),
+	draw_text(NSLocalizedString(@"The BSD of the 21st century.", nil), tag, HEX(C_LABEL),
 	    BORDER + TAG_X, BORDER + TAG_BASE);
 
-	[self drawField: nameField label: @"Name" y: NAME_Y];
-	[self drawField: passwordField label: @"Password" y: PASS_Y];
+	[self drawField: nameField label: NSLocalizedString(@"Name", nil) y: NAME_Y];
+	[self drawField: passwordField label: NSLocalizedString(@"Password", nil) y: PASS_Y];
 
 	[self drawButton: LWButtonRestart];
 	[self drawButton: LWButtonShutDown];
